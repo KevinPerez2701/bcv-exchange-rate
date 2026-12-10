@@ -26,8 +26,9 @@ Flutter app ──HTTP GET──▶ Cloud Run function (Python) ──▶ rate s
 The backend is one HTTP function, `actualizar_precio` in [backend/main.py](backend/main.py):
 
 1. **Dollar and euro (official BCV rate):** it tries several sources in order and moves to the next
-   one when a source fails or times out: the DolarVzla API first, then the
-   [pyDolarVenezuela](https://pypi.org/project/pyDolarVenezuela/) library.
+   one when a source fails or times out: [DolarAPI](https://ve.dolarapi.com) first, then the
+   [pyDolarVenezuela](https://pypi.org/project/pyDolarVenezuela/) library. The primary source
+   matches the figures published on bcv.org.ve.
 2. **USDT:** the average price of the first five Binance P2P sell offers for USDT in bolívars,
    which is what you would pay to buy USDT.
 3. It stores the result in Firestore (`tasas/bcv`) with a timestamp, and returns a one-line summary
