@@ -29,8 +29,9 @@ The backend is one HTTP function, `actualizar_precio` in [backend/main.py](backe
    one when a source fails or times out: [DolarAPI](https://ve.dolarapi.com) first, then the
    [pyDolarVenezuela](https://pypi.org/project/pyDolarVenezuela/) library. The primary source
    matches the figures published on bcv.org.ve.
-2. **USDT:** the average price of the first five Binance P2P sell offers for USDT in bolívars,
-   which is what you would pay to buy USDT.
+2. **USDT:** the USDT buy rate (`buyAverage`) from [Al Cambio](https://alcambio.app/tasas) via its
+   GraphQL API, falling back to the average of the first five Binance P2P sell offers for USDT in
+   bolívars if Al Cambio is unavailable or stale.
 3. It stores the result in Firestore (`tasas/bcv`) with a timestamp, and returns a one-line summary
    such as `USD: 938.4 | EUR: 1018.01 | USDT: 1105.76`.
 

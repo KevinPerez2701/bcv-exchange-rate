@@ -1,4 +1,5 @@
 import datetime
+import math
 
 import functions_framework
 import requests
@@ -7,6 +8,14 @@ from pyDolarVenezuela import Monitor
 from pyDolarVenezuela.pages import CriptoDolar
 
 db = firestore.Client()
+
+ALCAMBIO_URL = "https://api.alcambio.app/graphql"
+ALCAMBIO_QUERY = (
+    "query getBinanceP2PAverages { "
+    "getBinanceP2PAverages { buyAverage asset updatedAt } "
+    "}"
+)
+ALCAMBIO_MAX_ANTIGUEDAD_HORAS = 24
 
 
 def fuente_dolarapi(moneda):
@@ -48,8 +57,56 @@ def obtener_tasa(moneda):
     return 0.0
 
 
-def obtener_usdt_binance():
-    """Promedio de las primeras 5 órdenes de venta de USDT en Binance P2P (precio para comprar USDT)."""
+def fuente_usdt_alcambio():
+    """Fuente principal USDT: tasa de compra (`buyAverage`) en Al Cambio (GraphQL)."""
+    try:
+        resp = requests.post(
+            ALCAMBIO_URL,
+            json={"operationName": "getBinanceP2PAverages", "variables": {}, "query": ALCAMBIO_QUERY},
+            headers={
+                "Content-Type": "application/json",
+                "Origin": "https://alcambio.app",
+                "Referer": "https://alcambio.app/",
+            },
+            timeout=5,
+        )
+        if resp.status_code != 200:
+            print(f"[AlCambio] HTTP {resp.status_code}")
+            return None
+        dato = (resp.json().get("data") or {}).get("getBinanceP2PAverages")
+        if not isinstance(dato, dict):
+            print("[AlCambio] respuesta sin getBinanceP2PAverages")
+            return None
+        asset = dato.get("asset")
+        if asset and asset != "USDT":
+            print(f"[AlCambio] activo inesperado: {asset}")
+            return None
+        updated_at = dato.get("updatedAt")
+        if isinstance(updated_at, (int, float)) and not isinstance(updated_at, bool) and math.isfinite(updated_at):
+            edad_horas = (
+                datetime.datetime.now(datetime.timezone.utc).timestamp() * 1000 - updated_at
+            ) / 3_600_000
+            if edad_horas > ALCAMBIO_MAX_ANTIGUEDAD_HORAS:
+                print(f"[AlCambio] dato viejo ({edad_horas:.1f} h)")
+                return None
+        compra = dato.get("buyAverage")
+        if compra is None or isinstance(compra, bool):
+            print("[AlCambio] respuesta sin buyAverage")
+            return None
+        val = float(compra)
+        if not math.isfinite(val) or val <= 0:
+            print(f"[AlCambio] buyAverage inválido: {compra}")
+            return None
+        val = round(val, 2)
+        print(f"[AlCambio] USDT: {val}")
+        return val
+    except Exception as e:
+        print(f"[AlCambio] falló: {e}")
+    return None
+
+
+def fuente_usdt_binance():
+    """Respaldo USDT: promedio de las primeras 5 órdenes de venta de USDT en Binance P2P."""
     try:
         payload = {
             "asset": "USDT", "fiat": "VES", "tradeType": "BUY",
@@ -62,20 +119,36 @@ def obtener_usdt_binance():
             timeout=5,
         )
         if resp.status_code == 200:
-            precios = [float(i["adv"]["price"]) for i in resp.json()["data"] if "adv" in i]
+            precios = [
+                float(i["adv"]["price"])
+                for i in (resp.json().get("data") or [])
+                if "adv" in i and "price" in i["adv"]
+            ]
+            precios = [p for p in precios if math.isfinite(p) and p > 0]
             if precios:
-                return round(sum(precios) / len(precios), 2)
+                val = round(sum(precios) / len(precios), 2)
+                print(f"[Binance] USDT: {val}")
+                return val
         print(f"[Binance] HTTP {resp.status_code}")
     except Exception as e:
         print(f"[Binance] falló: {e}")
-    return 0.0
+    return None
+
+
+def obtener_usdt():
+    """Prueba Al Cambio primero y respalda con Binance P2P; (0.0, None) si ambas fallan."""
+    for nombre, fuente in (("Al Cambio", fuente_usdt_alcambio), ("Binance P2P", fuente_usdt_binance)):
+        precio = fuente()
+        if precio:
+            return precio, nombre
+    return 0.0, None
 
 
 @functions_framework.http
 def actualizar_precio(request):
     precio_dolar = obtener_tasa("USD")
     precio_euro = obtener_tasa("EUR")
-    precio_usdt = obtener_usdt_binance()
+    precio_usdt, fuente_usdt = obtener_usdt()
 
     # El dólar es lo único imprescindible para la app.
     if precio_dolar <= 0:
@@ -87,7 +160,7 @@ def actualizar_precio(request):
             "eur": precio_euro,
             "usdt_promedio": precio_usdt,
             "ultima_actualizacion": datetime.datetime.now(datetime.timezone.utc),
-            "fuente": "DolarAPI / pyDolarVenezuela + Binance P2P",
+            "fuente": f"DolarAPI / pyDolarVenezuela + {fuente_usdt or 'sin USDT'}",
         })
     except Exception as e:
         return f"Error guardando en Firestore: {e}", 500
